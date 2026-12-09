@@ -216,6 +216,7 @@ export function parseScriptWorkflowCliArgs(rawArgs: readonly string[]): ScriptWo
   if (!workflowName) throw new Error("Workflow name must be non-empty");
   return { help: false, scriptPath, name: workflowName, args: input ?? null };
 }
+function retryUsage(): string { return ["Usage: piewf retry <run-id> [--approve|--no-approve]", "", "Retry a failed run as a child, reusing completed operations. The run is looked up", "in sessions of the current project; run this command from the original directory.", "A live session owner prevents retry. Completed, stopped and interrupted runs cannot be retried.", "", "Options:", ...launcherHelpLines().slice(0, 2), "  -h, --help".padEnd(28) + "Show this help", "", "Exit codes: 0 on completion; 1 on failure or refusal."].join("\n") + "\n"; }
 function exportUsage(): string { return [`Usage: piewf export <workflow-name> [--name <command>] [--output <path>] [--force] [--bundle]`, "", "Options:", "  --name <command>".padEnd(28) + "Name the generated launcher", "  --output <path>".padEnd(28) + "Write the launcher to this path", "  --force".padEnd(28) + "Replace an existing launcher", "  --bundle".padEnd(28) + "Create a portable bundle instead", ...launcherHelpLines(), "  -h, --help".padEnd(28) + "Show this help"].join("\n") + "\n"; }
 function bundleUsage(): string { return [`Usage: piewf bundle <workflow-name> [--name <command>] [--output <directory>] [--force]`, "", "The bundle contains a launcher, manifest, workflow payload, and external-runtime setup instructions.", "", "Options:", "  --name <command>".padEnd(28) + "Name the bundle launcher", "  --output <directory>".padEnd(28) + "Write the bundle to this directory", "  --force".padEnd(28) + "Replace an existing bundle", "  --alias <name>".padEnd(28) + "Declare a model alias requirement", "  --tool <name>".padEnd(28) + "Declare a tool requirement", "  --command <name>".padEnd(28) + "Declare a command requirement", "  --environment <name>".padEnd(28) + "Declare an environment requirement", "  --extension <path>".padEnd(28) + "Copy an extension into the bundle", "  --skill <path>".padEnd(28) + "Copy a skill into the bundle", "  --resource <path>".padEnd(28) + "Copy a static resource into the bundle", "  --dependency <name>".padEnd(28) + "Copy a dependency into the bundle", ...launcherHelpLines().slice(0, 2), "  -h, --help".padEnd(28) + "Show this help"].join("\n") + "\n"; }
 function doctorUsage(): string { return ["Usage: piewf doctor [--agent-options <json>] [--prompt <text>] [--json]", "", "Options:", "  --agent-options <json>".padEnd(28) + "Inspect Pi with these agent options", "  --prompt <text>".padEnd(28) + "Use this prompt with --agent-options", "  --json".padEnd(28) + "Print the report as JSON", "  -h, --help".padEnd(28) + "Show this help"].join("\n") + "\n"; }
@@ -223,7 +224,7 @@ function doctorCleanupUsage(): string { return ["Usage: piewf doctor cleanup [--
 function inspectUsage(): string { return ["Usage: piewf inspect [session-id] [--json|--summary] [--failed]", "", "Options:", "  --json".padEnd(28) + "Print machine-readable JSON", "  --summary".padEnd(28) + "Print a concise summary", "  --failed".padEnd(28) + "Show only failed workflow runs", "  -h, --help".padEnd(28) + "Show this help"].join("\n") + "\n"; }
 function transcriptUsage(): string { return ["Usage: piewf transcript <session-file>", "", "Arguments:", "  <session-file>".padEnd(28) + "Path to a Pi session JSONL file", "", "Options:", "  -h, --help".padEnd(28) + "Show this help"].join("\n") + "\n"; }
 function shareUsage(): string { return ["Usage: piewf share <run-id>", "", "Export the run as a static Trajectory report and upload it as a secret GitHub gist via the gh CLI.", "Secret gists are unlisted, not private: anyone with the link can read the full report.", "", "Options:", "  -h, --help".padEnd(28) + "Show this help"].join("\n") + "\n"; }
-function topLevelUsage(): string { return ["piewf - run, inspect and share Pi extensible workflows from the terminal", "", "Usage:", "  piewf <command> [options]", "", "Commands:", "  run <workflow-name> [args]".padEnd(34) + "Run a registered workflow headlessly", "  run --script <path>".padEnd(34) + "Run a workflow from a JavaScript file", "  export <workflow-name>".padEnd(34) + "Export a workflow as a standalone launcher", "  bundle <workflow-name>".padEnd(34) + "Package a workflow as a portable bundle", "  inspect [session-id]".padEnd(34) + "Inspect workflow runs (interactive, --json or --summary)", "  transcript <session-file>".padEnd(34) + "Print a readable transcript of a session file", "  share <run-id>".padEnd(34) + "Upload a run report as a secret GitHub gist", "  doctor".padEnd(34) + "Check the workflow setup and report problems", "  doctor cleanup".padEnd(34) + "Remove old persisted run data", "", "Global options:", "  -h, --help".padEnd(34) + "Show this help", "  -v, --version".padEnd(34) + "Show the piewf version", "", "Run 'piewf <command> --help' for the options of a command."].join("\n") + "\n"; }
+function topLevelUsage(): string { return ["piewf - run, inspect and share Pi extensible workflows from the terminal", "", "Usage:", "  piewf <command> [options]", "", "Commands:", "  run <workflow-name> [args]".padEnd(34) + "Run a registered workflow headlessly", "  run --script <path>".padEnd(34) + "Run a workflow from a JavaScript file", "  retry <run-id>".padEnd(34) + "Retry a failed workflow as a child run", "  export <workflow-name>".padEnd(34) + "Export a workflow as a standalone launcher", "  bundle <workflow-name>".padEnd(34) + "Package a workflow as a portable bundle", "  inspect [session-id]".padEnd(34) + "Inspect workflow runs (interactive, --json or --summary)", "  transcript <session-file>".padEnd(34) + "Print a readable transcript of a session file", "  share <run-id>".padEnd(34) + "Upload a run report as a secret GitHub gist", "  doctor".padEnd(34) + "Check the workflow setup and report problems", "  doctor cleanup".padEnd(34) + "Remove old persisted run data", "", "Global options:", "  -h, --help".padEnd(34) + "Show this help", "  -v, --version".padEnd(34) + "Show the piewf version", "", "Run 'piewf <command> --help' for the options of a command."].join("\n") + "\n"; }
 function cliVersion(): string {
   const manifest: unknown = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
   if (!object(manifest) || typeof manifest.version !== "string") throw new Error("CLI package manifest has no version");
@@ -305,14 +306,14 @@ function stripTrustOptions(rawArgs: readonly string[]): { args: string[]; trustO
   }
   return { args, ...(trustOverride !== undefined ? { trustOverride } : {}) };
 }
-type WorkflowIo = { write: (text: string) => void; stderr: (text: string) => void; cwd?: string; agentDir?: string; trustOverride?: boolean; isTTY?: boolean; signal?: AbortSignal; skillPaths?: readonly string[] };
+type WorkflowIo = { write: (text: string) => void; stderr: (text: string) => void; cwd?: string; agentDir?: string; trustOverride?: boolean; isTTY?: boolean; signal?: AbortSignal; skillPaths?: readonly string[]; sessionId?: string };
 
 type HeadlessWorkflowResult = { content: Array<{ type: string; text: string }>; details?: unknown };
-type HeadlessWorkflowTool = { name: "workflow"; execute: (toolCallId: string, params: Record<string, JsonValue>, signal: AbortSignal | undefined, onUpdate: ((update: unknown) => void) | undefined, context: unknown) => Promise<HeadlessWorkflowResult> };
+type HeadlessWorkflowTool = { name: "workflow" | "workflow_retry"; execute: (toolCallId: string, params: Record<string, JsonValue>, signal: AbortSignal | undefined, onUpdate: ((update: unknown) => void) | undefined, context: unknown) => Promise<HeadlessWorkflowResult> };
 function isHeadlessWorkflowResult(value: unknown): value is HeadlessWorkflowResult { return object(value) && Array.isArray(value.content) && value.content.every((entry) => object(entry) && typeof entry.type === "string" && typeof entry.text === "string"); }
-function isHeadlessWorkflowTool(value: unknown): value is HeadlessWorkflowTool { return object(value) && value.name === "workflow" && typeof value.execute === "function"; }
+function isHeadlessWorkflowTool(value: unknown): value is HeadlessWorkflowTool { return object(value) && (value.name === "workflow" || value.name === "workflow_retry") && typeof value.execute === "function"; }
 type ShutdownHandler = (event: unknown, context: unknown) => Promise<void> | void;
-type WorkflowRuntime = { session: Awaited<ReturnType<typeof createAgentSessionFromServices>>["session"]; catalog: ReturnType<typeof workflowCatalog>; services: Awaited<ReturnType<typeof createAgentSessionServices>>; workflowTool: HeadlessWorkflowTool; shutdownHandlers: ShutdownHandler[]; loadErrors: readonly string[]; loadedPaths: readonly string[] };
+type WorkflowRuntime = { session: Awaited<ReturnType<typeof createAgentSessionFromServices>>["session"]; catalog: ReturnType<typeof workflowCatalog>; services: Awaited<ReturnType<typeof createAgentSessionServices>>; workflowTool: HeadlessWorkflowTool; retryTool: HeadlessWorkflowTool; shutdownHandlers: ShutdownHandler[]; loadErrors: readonly string[]; loadedPaths: readonly string[] };
 
 async function createWorkflowRuntime(options: WorkflowIo, shutdownHandlers: ShutdownHandler[] = []): Promise<WorkflowRuntime> {
   const cwd = options.cwd ?? process.cwd();
@@ -366,12 +367,14 @@ async function createWorkflowRuntime(options: WorkflowIo, shutdownHandlers: Shut
   const extensions = services.resourceLoader.getExtensions();
   const loadErrors = extensions.errors.map(({ path, error }) => `${path}: ${error}`);
   const candidates: unknown[] = extensions.extensions.flatMap((extension) => [...extension.tools.values()].map(({ definition }) => definition));
-  const workflowTool = candidates.find(isHeadlessWorkflowTool);
-  if (!workflowTool) throw new Error(["The workflow runtime could not be initialized", ...loadErrors].join("\n"));
+  const tools = candidates.filter(isHeadlessWorkflowTool);
+  const workflowTool = tools.find((tool) => tool.name === "workflow");
+  const retryTool = tools.find((tool) => tool.name === "workflow_retry");
+  if (!workflowTool || !retryTool) throw new Error(["The workflow runtime could not be initialized", ...loadErrors].join("\n"));
   // Unrelated extension failures stay non-fatal, as before 6.0. The workflow host receives them with the proven loaded
   // sources, so agent options that no proven preparation hook declares fail closed instead of being ignored.
   for (const loadError of loadErrors) options.stderr(`Warning: ${loadError}\n`);
-  const { session } = await createAgentSessionFromServices({ services, sessionManager: SessionManager.inMemory() });
+  const { session } = await createAgentSessionFromServices({ services, sessionManager: SessionManager.inMemory(cwd, options.sessionId ? { id: options.sessionId } : undefined) });
   shutdownHandlers.unshift(async () => { try { await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }); } finally { session.dispose(); } });
   await session.bindExtensions({ mode: "print" });
   const loadedPaths = [...preloaded, ...extensions.extensions.map(({ resolvedPath }) => resolvedPath)];
@@ -382,7 +385,7 @@ async function createWorkflowRuntime(options: WorkflowIo, shutdownHandlers: Shut
     const unproven = (registrations() ?? [{ headline: "workflow registry without provenance" }]).filter(({ source }) => source === undefined || !proven.has(extensionIdentity(source)));
     if (unproven.length) throw new Error([`Extensions failed to load, and these workflow registrations cannot be proven to come from a loaded extension: ${unproven.map(({ headline, source }) => `${headline} (${source ?? "no source"})`).join(", ")}`, ...loadErrors].join("\n"));
   }
-  return { session, catalog: workflowCatalog({ cwd, projectTrusted: settingsManager.isProjectTrusted(), globalSettingsPath: workflowSettingsPath(agentDir) }), services, workflowTool, shutdownHandlers, loadErrors, loadedPaths };
+  return { session, catalog: workflowCatalog({ cwd, projectTrusted: settingsManager.isProjectTrusted(), globalSettingsPath: workflowSettingsPath(agentDir) }), services, workflowTool, retryTool, shutdownHandlers, loadErrors, loadedPaths };
 }
 
 function availableModelInfo(services: WorkflowRuntime["services"], available = false): { provider: string; id: string }[] {
@@ -570,6 +573,27 @@ async function runWorkflowCli(rawArgs: readonly string[], options: WorkflowIo): 
   });
 }
 
+async function retryWorkflowCli(rawArgs: readonly string[], options: WorkflowIo): Promise<number> {
+  const parsed = stripTrustOptions(rawArgs);
+  if (parsed.args.length === 1 && (parsed.args[0] === "--help" || parsed.args[0] === "-h")) { options.write(retryUsage()); return 0; }
+  if (parsed.args.length !== 1 || !parsed.args[0] || parsed.args[0].startsWith("-")) throw new Error("Usage: piewf retry <run-id> [--approve|--no-approve]");
+  const runId = parsed.args[0];
+  const cwd = options.cwd ?? process.cwd();
+  const sessions: string[] = [];
+  for (const candidate of await listPersistedSessionIds(cwd)) {
+    if ((await listRunIds(cwd, candidate, homedir(), false)).includes(runId)) sessions.push(candidate);
+  }
+  if (sessions.length !== 1) throw new Error(sessions.length ? `Workflow run ${runId} is ambiguous in ${cwd}` : `Workflow run ${runId} was not found under ${cwd}`);
+  return withWorkflowRuntime({ ...options, sessionId: requiredArg(sessions, 0), ...(parsed.trustOverride !== undefined ? { trustOverride: parsed.trustOverride } : {}) }, async (runtime, context) => {
+    options.stderr(`Retrying run ${runId} in its original session.\n`);
+    const result = await runtime.retryTool.execute(randomUUID(), { runId, foreground: true }, options.signal, undefined, context);
+    if (!object(result.details) || result.details.state !== "completed" || !jsonValue(result.details.value)) throw new Error("Retry did not complete");
+    if (typeof result.details.runId === "string") options.stderr(`Run ID: ${result.details.runId}\n`);
+    options.write(`${JSON.stringify(result.details.value)}\n`);
+    return 0;
+  });
+}
+
 async function exportWorkflowCli(rawArgs: readonly string[], options: WorkflowIo): Promise<number> {
   const parsed = stripTrustOptions(rawArgs);
   const args = parsed.args;
@@ -719,9 +743,10 @@ export async function runCli(args: readonly string[], options: CliOptions = {}, 
       return 0;
     } catch (error) { stderr(`Error: ${errorText(error)}\n`); return 1; }
   }
-  if (args[0] === "bundle" || args[0] === "run" || args[0] === "export") {
+  if (args[0] === "bundle" || args[0] === "run" || args[0] === "export" || args[0] === "retry") {
     try {
       const workflowOptions: WorkflowIo = { write, stderr, ...(options.cwd !== undefined ? { cwd: options.cwd } : {}), ...(options.agentDir !== undefined ? { agentDir: options.agentDir } : {}), ...(options.signal ? { signal: options.signal } : {}), ...(options.trustOverride !== undefined ? { trustOverride: options.trustOverride } : {}), ...(options.isTTY !== undefined ? { isTTY: options.isTTY } : {}), ...(options.skillPaths?.length ? { skillPaths: [...options.skillPaths] } : {}) };
+      if (args[0] === "retry") return await retryWorkflowCli(args.slice(1), workflowOptions);
       if (args[0] === "bundle") return await bundleWorkflowCli(args.slice(1), workflowOptions);
       return args[0] === "run" ? await runWorkflowCli(args.slice(1), workflowOptions) : await exportWorkflowCli(args.slice(1), workflowOptions);
     } catch (error) { stderr(`Error: ${errorText(error)}\n`); return 1; }

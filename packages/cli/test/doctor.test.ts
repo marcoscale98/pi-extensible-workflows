@@ -464,6 +464,19 @@ void test("headless CLI reports the run ID when execution fails", () => {
   assert.match(result.stderr, /Run ID: [0-9a-f-]+/);
 });
 
+void test("retry recovers a failed run in a new process", () => {
+  const paths = fixture();
+  const marker = join(paths.root, "attempted");
+  const definition = `cliRetry: { description: "Fail once", input: { type: "object", additionalProperties: false }, output: { type: "string" }, run: async () => { const fs = await import("node:fs"); if (!fs.existsSync(${JSON.stringify(marker)})) { fs.writeFileSync(${JSON.stringify(marker)}, "yes"); throw new Error("first attempt"); } return "recovered"; } }`;
+  const first = runIsolatedCli(paths, definition, ["run", "cliRetry"]);
+  assert.equal(first.status, 1);
+  const id = /Run ID: ([0-9a-f-]+)/.exec(first.stderr)?.[1];
+  assert.ok(id);
+  const retry = runIsolatedCli(paths, definition, ["retry", id]);
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.equal(retry.stdout, '"recovered"\n');
+});
+
 void test("CLI progress stays on stderr and the final result stays on stdout", async () => {
   registerCliExtension();
   const paths = fixture();
