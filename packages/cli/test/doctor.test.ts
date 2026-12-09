@@ -477,6 +477,21 @@ void test("retry recovers a failed run in a new process", () => {
   assert.equal(retry.stdout, '"recovered"\n');
 });
 
+void test("retry reports its child run and progress when the child fails", () => {
+  const paths = fixture();
+  const definition = `cliRetryFail: { description: "Fail", input: { type: "object", additionalProperties: false }, output: { type: "string" }, run: () => { throw new Error("always fails"); } }`;
+  const first = runIsolatedCli(paths, definition, ["run", "cliRetryFail"]);
+  assert.equal(first.status, 1);
+  const id = /Run ID: ([0-9a-f-]+)/.exec(first.stderr)?.[1];
+  assert.ok(id);
+  const retry = runIsolatedCli(paths, definition, ["retry", id]);
+  assert.equal(retry.status, 1);
+  const child = /Run ID: ([0-9a-f-]+)/.exec(retry.stderr)?.[1];
+  assert.ok(child, retry.stderr);
+  assert.notEqual(child, id);
+  assert.match(retry.stderr, /Workflow: cliRetryFail/);
+});
+
 void test("CLI progress stays on stderr and the final result stays on stdout", async () => {
   registerCliExtension();
   const paths = fixture();

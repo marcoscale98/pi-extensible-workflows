@@ -307,10 +307,14 @@ export function createWorkflowRecovery(deps: WorkflowRecoveryDependencies) {
       if (!childCreated) retryReservations.delete(lineageRootRunId);
     }
   };
-  const retryWorkflowRun = async (runId: string, context: unknown, signal?: AbortSignal, modeOverride?: boolean, expectedState?: string): Promise<{ runId: string; parentRunId: string; state: "running" | "completed"; value?: JsonValue; run?: PersistedRun; completion?: CompletionDeliveryResult }> => {
+  const retryWorkflowRun = async (runId: string, context: unknown, signal?: AbortSignal, modeOverride?: boolean, expectedState?: string, onUpdate?: WorkflowRunRecord["update"]): Promise<{ runId: string; parentRunId: string; state: "running" | "completed"; value?: JsonValue; run?: PersistedRun; completion?: CompletionDeliveryResult }> => {
     const prepared = await coordinateRunMutation(() => retryWorkflowRunUnlocked(runId, context, signal, expectedState));
     let childStarted = false;
     try {
+      if (modeOverride && onUpdate) {
+        prepared.childRun.update = onUpdate;
+        onUpdate(workflowToolUpdate((await prepared.childRun.store.load()).run));
+      }
       scheduler.addRun(prepared.childRun.store.runId, prepared.concurrency, () => { prepared.childRun.budget.checkAgentLaunch(); }, prepared.extensionSettings);
       await eventPublisher.runStarted(prepared.childRun.store, prepared.childRun.metadata);
       const { hasUI, ui } = recoveryUi(context);

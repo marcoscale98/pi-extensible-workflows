@@ -586,11 +586,13 @@ async function retryWorkflowCli(rawArgs: readonly string[], options: WorkflowIo)
   if (sessions.length !== 1) throw new Error(sessions.length ? `Workflow run ${runId} is ambiguous in ${cwd}` : `Workflow run ${runId} was not found under ${cwd}`);
   return withWorkflowRuntime({ ...options, sessionId: requiredArg(sessions, 0), ...(parsed.trustOverride !== undefined ? { trustOverride: parsed.trustOverride } : {}) }, async (runtime, context) => {
     options.stderr(`Retrying run ${runId} in its original session.\n`);
-    const result = await runtime.retryTool.execute(randomUUID(), { runId, foreground: true }, options.signal, undefined, context);
-    if (!object(result.details) || result.details.state !== "completed" || !jsonValue(result.details.value)) throw new Error("Retry did not complete");
-    if (typeof result.details.runId === "string") options.stderr(`Run ID: ${result.details.runId}\n`);
-    options.write(`${JSON.stringify(result.details.value)}\n`);
-    return 0;
+    const progress = new CliProgress(options.stderr, options.isTTY ?? process.stderr.isTTY, (id) => { options.stderr(`Run ID: ${id}\n`); });
+    try {
+      const result = await runtime.retryTool.execute(randomUUID(), { runId, foreground: true }, options.signal, (update: unknown) => { if (object(update) && object(update.details) && isPersistedRun(update.details.run)) progress.update(update.details.run); }, context);
+      if (!object(result.details) || result.details.state !== "completed" || !jsonValue(result.details.value)) throw new Error("Retry did not complete");
+      options.write(`${JSON.stringify(result.details.value)}\n`);
+      return 0;
+    } finally { progress.finish(); }
   });
 }
 

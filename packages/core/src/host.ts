@@ -977,7 +977,7 @@ export default function workflowExtension(pi: WorkflowExtensionAPI, home?: strin
     description: string,
     parameters: P,
     outputSchema: TSchema,
-    run: (params: Static<P>, signal: AbortSignal, ctx: unknown) => Promise<{ text: string; details: unknown; structured: unknown }>,
+    run: (params: Static<P>, signal: AbortSignal, ctx: unknown, onUpdate?: WorkflowRunRecord["update"]) => Promise<{ text: string; details: unknown; structured: unknown }>,
   ) => {
     pi.registerTool({
       name,
@@ -986,9 +986,9 @@ export default function workflowExtension(pi: WorkflowExtensionAPI, home?: strin
       parameters,
       outputSchema,
       ...workflowToolExposure(name, codemodeTools),
-      async execute(_id, params, signal: AbortSignal, _onUpdate, ctx) {
+      async execute(_id, params, signal: AbortSignal, onUpdate, ctx) {
         try {
-          const result = await run(params, signal, ctx);
+          const result = await run(params, signal, ctx, onUpdate);
           return { content: [{ type: "text" as const, text: result.text }], details: result.details, structuredContent: result.structured as JsonValue };
         } catch (error) {
           throw mainAgentError(error);
@@ -1213,8 +1213,8 @@ export default function workflowExtension(pi: WorkflowExtensionAPI, home?: strin
     "Retry a failed workflow run by replaying its completed structural operations",
     WORKFLOW_RETRY_PARAMETERS,
     WORKFLOW_RECOVERY_OUTPUT,
-    async (params, signal, ctx) => {
-      const result = await recovery.retryWorkflowRun(params.runId, ctx, signal, params.foreground, params.expectedState);
+    async (params, signal, ctx, onUpdate) => {
+      const result = await recovery.retryWorkflowRun(params.runId, ctx, signal, params.foreground, params.expectedState, onUpdate);
       return { text: completionControlContent(result), details: result, structured: completionControlValue(result) };
     },
   );
