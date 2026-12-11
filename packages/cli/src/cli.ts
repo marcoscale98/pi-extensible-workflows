@@ -488,6 +488,7 @@ export class CliProgress {
   finish(): void {
     if (this.#timer) { clearInterval(this.#timer); this.#timer = undefined; }
     if (this.#interactive && this.#lines) { this.stderr(`\x1b[${String(this.#lines)}A\x1b[0J\x1b[?25h`); this.#lines = 0; }
+    if (this.#run?.state === "failed") this.stderr(`Retry: piewf retry ${this.#run.id}\n`);
     this.#run = undefined;
   }
 }

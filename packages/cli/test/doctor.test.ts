@@ -461,7 +461,9 @@ void test("headless CLI reports the run ID when execution fails", () => {
   const result = runIsolatedCli(paths, `cliFail: { description: "Fail", input: { type: "object", additionalProperties: false }, output: { type: "string" }, run: () => { throw new Error("boom"); } }`, ["run", "cliFail"]);
   assert.equal(result.status, 1);
   assert.equal(result.stdout, "");
-  assert.match(result.stderr, /Run ID: [0-9a-f-]+/);
+  const id = /Run ID: ([0-9a-f-]+)/.exec(result.stderr)?.[1];
+  assert.ok(id, result.stderr);
+  assert.ok(result.stderr.includes(`piewf retry ${id}`), result.stderr);
 });
 
 void test("retry recovers a failed run in a new process", () => {
@@ -490,6 +492,7 @@ void test("retry reports its child run and progress when the child fails", () =>
   assert.ok(child, retry.stderr);
   assert.notEqual(child, id);
   assert.match(retry.stderr, /Workflow: cliRetryFail/);
+  assert.ok(retry.stderr.includes(`piewf retry ${child}`), retry.stderr);
 });
 
 void test("CLI progress stays on stderr and the final result stays on stdout", async () => {
