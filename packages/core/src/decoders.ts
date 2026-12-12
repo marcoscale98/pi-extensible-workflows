@@ -8,7 +8,7 @@ export type PersistedRun = RunRecord;
 export interface RunSummaryAgent { id: string; name: string; label?: string; state: string; attempts: number }
 export interface RunSummaryArtifacts { runDirectory: string; statePath: string; journalPath: string; snapshotPath: string; workflowPath: string; resultPath: string; summaryPath: string; evidenceDirectory?: string }
 export interface EvidenceRecord { ref: string; sha256: string; path: string; bytes: number }
-export interface RunSummary { schemaVersion: 1; runId: string; sessionId: string; workflowName: string; state: RunRecord["state"]; createdAt: string; updatedAt: string; terminalAt?: string; usage: WorkflowBudgetUsage; agents: readonly RunSummaryAgent[]; error?: RunRecord["error"]; failedAt?: string; replayablePaths: readonly string[]; incompletePaths: readonly string[]; artifacts: RunSummaryArtifacts }
+export interface RunSummary { schemaVersion: 1; runId: string; sessionId: string; workflowName: string; state: RunRecord["state"]; interruptionReason?: RunRecord["interruptionReason"]; createdAt: string; updatedAt: string; terminalAt?: string; usage: WorkflowBudgetUsage; agents: readonly RunSummaryAgent[]; error?: RunRecord["error"]; failedAt?: string; replayablePaths: readonly string[]; incompletePaths: readonly string[]; artifacts: RunSummaryArtifacts }
 export interface CompletedOperation { path: string; value: JsonValue }
 export interface AwaitingCheckpoint { path: string; name: string; prompt: string; context: JsonValue }
 export type PendingWorkflowDecision = BudgetApprovalRequest
@@ -420,6 +420,7 @@ function decodeDelivery(value: unknown): PersistedDelivery | undefined {
 }
 export function decodePersistedRun(value: unknown, allowLegacyAgentSessions = false): PersistedRun | undefined {
   if (!object(value) || typeof value.id !== "string" || typeof value.workflowName !== "string" || typeof value.cwd !== "string" || typeof value.sessionId !== "string" || !isRunState(value.state)) return undefined;
+  if (value.interruptionReason !== undefined && value.interruptionReason !== "pause") return undefined;
   const agentSessions = value.agentSessions === undefined && allowLegacyAgentSessions ? [] : decodeArray(value.agentSessions, decodeAgentSession);
   const agents = decodeArray(value.agents, decodeAgent);
   const parentRunId = optionalString(value.parentRunId);
@@ -448,6 +449,7 @@ export function decodePersistedRun(value: unknown, allowLegacyAgentSessions = fa
     cwd: value.cwd,
     sessionId: value.sessionId,
     state: value.state,
+    ...(value.interruptionReason === undefined ? {} : { interruptionReason: value.interruptionReason }),
     agentSessions,
     ...(parentRunId === undefined ? {} : { parentRunId }),
     ...(retry === undefined ? {} : { retry }),

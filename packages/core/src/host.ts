@@ -8,7 +8,7 @@ import { Type, type Static, type TSchema } from "typebox";
 import { copyToClipboard, getAgentDir, ModelSelectorComponent, SettingsManager, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, type ExtensionToolContext, type ModelRuntime, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { FairAgentScheduler, getAgentAttempts, WorkflowAgentExecutor, localAgentTransport, type AgentActivity, type AgentAttempt, type AgentExecutionRoot, type AgentProgress, type AgentProviderFailure, type AgentProviderRecovery } from "./agent-execution.js";
 import { RunLifecycle, WorkflowEventPublisher, evidenceBridge, hostSessionContext, nextNamedOccurrence, withWorkflowFunctions, withoutActiveShells, workflowRunContext, type WorkflowEventSink, type WorkflowRunRecord, type WorkflowToolUpdate } from "./host-runtime.js";
-import { createWorkflowRecovery, persistedFailure, type ModelRegistryCapability } from "./host-recovery.js";
+import { createWorkflowRecovery, persistedFailure, type ModelRegistryCapability, type WorkflowRecoveryContext } from "./host-recovery.js";
 import { registerWorkflowNavigator, type WorkflowNavigatorDependencies } from "./host-navigator.js";
 import { acquireSessionLease, isPersistedRun, listPersistedSessionIds, listRunIds, RunStore, SessionLease, structuralPath as operationPath } from "./persistence.js";
 import { retainTerminalRuns } from "./retention.js";
@@ -236,9 +236,9 @@ function modelInventory(root: ModelSpec | undefined, registry: ModelRegistryCapa
   if (rootName) { knownModels.add(rootName); availableModels.add(rootName); }
   return { knownModels, availableModels };
 }
-function resumeHostContext(ctx: unknown): { model: { provider: string; id: string } | undefined; modelRegistry: ModelRegistryCapability | undefined; deliveryContext: CompletionDeliveryContext; toolContext: ExtensionToolContext | undefined } {
+function resumeHostContext(ctx: unknown): WorkflowRecoveryContext {
   const model = object(ctx) && object(ctx.model) && typeof ctx.model.provider === "string" && typeof ctx.model.id === "string" ? { provider: ctx.model.provider, id: ctx.model.id } : undefined;
-  return { model, modelRegistry: contextHostCapabilities(ctx).modelRegistry, deliveryContext: completionContext(ctx), toolContext: scriptToolContext(ctx) };
+  return { headless: object(ctx) && ctx.headless === true, model, modelRegistry: contextHostCapabilities(ctx).modelRegistry, deliveryContext: completionContext(ctx), toolContext: scriptToolContext(ctx) };
 }
 // State is rewritten on every update, so large shell inputs and errors are kept as prefixes.
 const SCRIPT_CALL_TEXT_LIMIT_BYTES = 16 * 1024;
@@ -310,6 +310,20 @@ async function inspectStaticAgentConfigurations(executor: WorkflowAgentExecutor,
 export function widgetAgentsOpener(open: (ctx: ExtensionContext, key: string) => Promise<void>): AgentsOpener {
   const available = (ctx: ExtensionContext): boolean => ctx.mode === "tui" && ctx.hasUI;
   return { available, open: (ctx, key) => { if (available(ctx)) void open(ctx, key).catch(() => {}); } };
+}
+
+interface HeadlessWorkflowHost {
+  ensureSessionLease(cwd: string, sessionId: string): Promise<void>;
+  ready(): Promise<void> | undefined;
+  resumeHeadless(runId: string, context: unknown, signal: AbortSignal, budget: JsonValue | undefined, approveBudget: boolean, update: NonNullable<WorkflowRunRecord["update"]>): Promise<unknown>;
+  controlForeground(runId: string, action: "pause" | "cancel-pause" | "stop" | "interrupt"): Promise<void>;
+}
+// The CLI can load a separate copy of the core extension through Pi's resource loader.
+const headlessWorkflowHost = Symbol.for("pi-extensible-workflows/headless-workflow-host-v1");
+export function getHeadlessWorkflowHost(definition: object): HeadlessWorkflowHost | undefined {
+  const host: unknown = Reflect.get(definition, headlessWorkflowHost);
+  if (object(host) && typeof host.ensureSessionLease === "function" && typeof host.ready === "function" && typeof host.resumeHeadless === "function" && typeof host.controlForeground === "function") return host as unknown as HeadlessWorkflowHost;
+  return undefined;
 }
 
 export default function workflowExtension(pi: WorkflowExtensionAPI, home?: string, clipboard = copyToClipboard, transport: AgentTransport = localAgentTransport, agentDir?: string, additionalSkillPaths: readonly string[] = [], openWorkspace: OpenAgentsWorkspace = openAgentsWorkspace) {
@@ -508,7 +522,11 @@ export default function workflowExtension(pi: WorkflowExtensionAPI, home?: strin
     });
     return { cwd, sessionId, ...(port === undefined ? {} : { port }), loadRuns, loadSubagents, loadMetadata: async () => ({ runs: await loadRunsMetadata(), subagents: await loadSubagentsMetadata() }), loadTranscript, handleAction: (request: Readonly<TrajectoryActionRequest>) => trajectoryAction(request, context) };
   };
-  const withLiveActivities = (run: PersistedRun): PersistedRun => liveAgents.overlay(run);
+  const withLiveActivities = (run: PersistedRun): PersistedRun => {
+    const live = liveAgents.overlay(run);
+    const operations = run.state === "pausing" ? runs.get(run.id)?.lifecycle.operations : undefined;
+    return operations?.length ? { ...live, activeTools: [...(live.activeTools ?? []), ...operations] } : live;
+  };
   /** Overlays the in-memory lifecycle state and budget usage of an active run onto its persisted record. */
   const overlayLiveRun = (run: PersistedRun): PersistedRun => {
     const active = runs.get(run.id);
@@ -733,11 +751,17 @@ export default function workflowExtension(pi: WorkflowExtensionAPI, home?: strin
     if (next !== "pausing") run.budget.transition(next);
     const persisted = await persistRunState(store, metadata, (current) => {
       const nextRun = { ...current, state: next, ...run.budget.snapshot() };
+      if (next === "interrupted" && reason === "pause") nextRun.interruptionReason = "pause";
+      else delete nextRun.interruptionReason;
       if (next === "running" || next === "completed") { delete nextRun.error; delete nextRun.failedAt; }
       if (next === "running" && (previous === "paused" || previous === "interrupted" || previous === "budget_exhausted") && nextRun.delivery?.state === "delivered") nextRun.delivery = { ...nextRun.delivery, state: "pending" };
       return nextRun;
     });
     await eventPublisher.runState(store, metadata, previous, next, reason);
+    if (next === "interrupted" && reason === "pause") {
+      run.abortController.abort();
+      run.execution?.cancel();
+    }
     runs.get(store.runId)?.update?.(workflowToolUpdate(withLiveActivities(persisted)));
   });
   const scheduler = new FairAgentScheduler(async ({ id, runId, tuiIndex, parentId, prompt, options, signal, setSteer }) => {
@@ -1041,7 +1065,6 @@ export default function workflowExtension(pi: WorkflowExtensionAPI, home?: strin
     },
   );
   let catalogRegistered = false;
-  let sessionStarted = false;
   const registerCatalog = (cwd: string, trustedProject: boolean) => {
     if (catalogRegistered || !pi.getActiveTools().includes("workflow")) return;
     const catalog = registry.catalog({ cwd, projectTrusted: trustedProject, globalSettingsPath: workflowSettingsPath(extensionAgentDir) });
@@ -1242,9 +1265,9 @@ export default function workflowExtension(pi: WorkflowExtensionAPI, home?: strin
     const error = run.error ? new WorkflowError(run.error.code, run.error.message) : new WorkflowError(run.state === "stopped" ? "CANCELLED" : "INTERNAL_ERROR", `Workflow ${run.workflowName} ended in ${run.state} without an error`);
     await deliveryController.deliverTerminal(store, formatWorkflowFailureDeliveryFallback(run.workflowName, run.id, store.directory, error, run.state === "failed"), true);
   };
-  pi.on("session_start", async (_event, ctx) => {
-    if (sessionStarted) return;
-    sessionStarted = true;
+  let startup: Promise<void> | undefined;
+  pi.on("session_start", (_event, ctx) => (startup ??= restoreSession(ctx)));
+  const restoreSession = async (ctx: ExtensionContext) => {
     try {
     releaseWorkflowRegistry = retainWorkflowRegistry();
     registry.freeze();
@@ -1312,7 +1335,38 @@ export default function workflowExtension(pi: WorkflowExtensionAPI, home?: strin
       await releaseSessionResources();
       throw error;
     }
-  });
+  };
+  // Local host controls for piewf. These are not registered as agent tools or exposed across processes.
+  const localHost: HeadlessWorkflowHost = {
+    ensureSessionLease,
+    ready: () => startup,
+    async resumeHeadless(runId: string, context: unknown, signal: AbortSignal, budget: JsonValue | undefined, approveBudget: boolean, update: NonNullable<WorkflowRunRecord["update"]>) {
+      const run = runs.get(runId);
+      if (!run || (run.lifecycle.state !== "interrupted" && run.lifecycle.state !== "budget_exhausted")) throw new WorkflowError("RESUME_INCOMPATIBLE", `Run ${runId} is not resumable`);
+      run.update = update;
+      run.foreground = true;
+      if (run.lifecycle.state === "budget_exhausted") return recovery.resumeWorkflowRun(runId, budget, context, signal, true, true, "budget_exhausted", approveBudget);
+      if (budget !== undefined || approveBudget) throw new WorkflowError("RESUME_INCOMPATIBLE", "Budget changes are only supported on budget-exhausted runs");
+      const result = await recovery.coldResumeRun(run, false, {}, projectTrusted(context), { ...resumeHostContext(context), signal }, true);
+      return { state: "completed", value: result?.value };
+    },
+    async controlForeground(runId: string, action: "pause" | "cancel-pause" | "stop" | "interrupt") {
+      const run = runs.get(runId);
+      if (!run || run.lifecycle.state === "interrupted" || SHUTDOWN_TERMINAL_RUN_STATES.has(run.lifecycle.state)) return;
+      if (action === "stop") { await stopWorkflowRun(runId); await run.lifecycle.idle(); return; }
+      if (action === "pause") {
+        if (run.lifecycle.state === "running") await run.lifecycle.pause(true);
+        else if (run.lifecycle.state === "paused") await run.lifecycle.terminal("interrupted", "pause");
+        return;
+      }
+      if (action === "cancel-pause") { if (run.lifecycle.state === "pausing") await run.lifecycle.resume(); return; }
+      await run.lifecycle.terminal("interrupted");
+      run.abortController.abort();
+      run.execution?.cancel();
+      await scheduler.cancelRun(runId);
+      await run.lifecycle.idle();
+    },
+  };
   const workflowTool: ToolDefinition<typeof WORKFLOW_TOOL_PARAMETERS, WorkflowToolResult, WorkflowProgressRenderState> = {
     name: "workflow",
     label: WORKFLOW_TOOL_LABEL,
@@ -1420,14 +1474,16 @@ export default function workflowExtension(pi: WorkflowExtensionAPI, home?: strin
       runs.set(runId, runRecord);
       if (params.foreground && onUpdate) onUpdate(workflowToolUpdate((await store.load()).run));
       scheduler.addRun(runId, settings.concurrency, () => runs.get(runId)?.budget.checkAgentLaunch(), settings.extensionSettings);
-      const execution = runWorkflow(script, args, withWorkflowFunctions({ tool: (identifier, toolArgs, signal, identity) => toolForRun(store, lifecycle, toolContext, identifier, toolArgs, signal, identity), shell: (command, options, signal, identity) => shellForRun(store, checked.metadata, lifecycle, command, options, signal, identity), agent: workflowAgentHandler(store, checked.metadata, lifecycle, executor, ctx.cwd, runId), worktree: async (owner) => resolveWorktree(store, checked.metadata, owner), checkpoint: checkpointBridge(runId, store, checked.metadata, () => runs.get(runId)?.foreground ?? foregroundAttached, ctx.hasUI ? ctx.ui : undefined, headless), phase: phaseBridge(store, checked.metadata, lifecycle), log: logBridge(store, lifecycle, checked.metadata.name), evidence: evidenceBridge(store, lifecycle) }, store, runContext, registry, settings.extensionSettings), runController.signal);
+      const execution = runWorkflow(script, args, withWorkflowFunctions({ tool: (identifier, toolArgs, signal, identity) => toolForRun(store, lifecycle, toolContext, identifier, toolArgs, signal, identity), shell: (command, options, signal, identity) => shellForRun(store, checked.metadata, lifecycle, command, options, signal, identity), agent: workflowAgentHandler(store, checked.metadata, lifecycle, executor, ctx.cwd, runId), worktree: async (owner) => resolveWorktree(store, checked.metadata, owner), checkpoint: checkpointBridge(runId, store, checked.metadata, () => runs.get(runId)?.foreground ?? foregroundAttached, ctx.hasUI ? ctx.ui : undefined, headless), phase: phaseBridge(store, checked.metadata, lifecycle), log: logBridge(store, lifecycle, checked.metadata.name), evidence: evidenceBridge(store, lifecycle) }, store, runContext, registry, settings.extensionSettings, headless ? lifecycle : undefined), runController.signal);
       runRecord.execution = execution;
       await eventPublisher.runStarted(store, checked.metadata);
       const finish = execution.result.then(async (value) => {
         await scheduler.flush(runId);
+        if (isExternallyEndedRunState(lifecycle.state)) throw new WorkflowError("CANCELLED", "Workflow cancelled");
         if (budgetRuntime.hardExhausted) throw new WorkflowError("BUDGET_EXHAUSTED", "Budgeted work was attempted after hard exhaustion");
         const resultPath = await store.saveResult(value);
         const resultBytes = await store.resultBytes();
+        if (isExternallyEndedRunState(lifecycle.state)) throw new WorkflowError("CANCELLED", "Workflow cancelled");
         await lifecycle.terminal("completed", "completed");
         await eventPublisher.runCompleted(store, checked.metadata, resultPath);
         return { value, resultPath, resultBytes };
@@ -1563,7 +1619,8 @@ export default function workflowExtension(pi: WorkflowExtensionAPI, home?: strin
       return textBlock(isPartial ? "Workflow starting..." : runDetails?.preview ?? (content?.type === "text" ? content.text : "Workflow finished"));
     },
   };
-  pi.registerTool({ ...workflowTool, ...workflowToolExposure(workflowTool.name, codemodeTools) });
+  const definition = { ...workflowTool, ...workflowToolExposure(workflowTool.name, codemodeTools), [headlessWorkflowHost]: localHost };
+  pi.registerTool(definition);
   /**
    * The workspace over this Pi session's agents in `scope` with the menus of `loop.providers`; their actions that need Pi's
    * dialogs run with them, and the workspace opens again (runAgentsWorkspace, one at a time across bundles).
@@ -1610,7 +1667,7 @@ export default function workflowExtension(pi: WorkflowExtensionAPI, home?: strin
       await Promise.all([...runs.entries()].map(async ([runId, run]) => {
         const isTerminal = SHUTDOWN_TERMINAL_RUN_STATES.has(run.lifecycle.state);
         if (!isTerminal) {
-          try { await run.lifecycle.terminal("interrupted"); } catch (error) { if (!SHUTDOWN_TERMINAL_RUN_STATES.has(run.lifecycle.state)) throw error; }
+          try { if (run.lifecycle.state !== "interrupted") await run.lifecycle.terminal("interrupted"); } catch (error) { if (!SHUTDOWN_TERMINAL_RUN_STATES.has(run.lifecycle.state)) throw error; }
           run.abortController.abort();
           run.execution?.cancel();
           await scheduler.cancelRun(runId);

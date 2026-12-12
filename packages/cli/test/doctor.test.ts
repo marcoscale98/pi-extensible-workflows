@@ -16,6 +16,7 @@ import { writePortableWorkflowBundle } from "../src/bundles.js";
 import { CliProgress, formatWorkflowCliHelp, parseDoctorCleanupArgs, parseScriptWorkflowCliArgs, parseWorkflowCliArgs, runCli } from "../src/cli.js";
 import { registerWorkflowExtension, WorkflowRegistry, type PersistedRun } from "pi-extensible-workflows";
 
+import { emulateTerminal, fixture, runIsolatedCli, withHome } from "./workflow-cli-fixture.js";
 import { isCliTestBundleExtension, isCliTestBundleModule, readCliTestPackageMetadata, writeCliTestExtensionSource, type CliTestBundleExtension } from "./support.js";
 import { registerCliExtension } from "./fixtures/cli-workflow-extension.js";
 
@@ -33,23 +34,6 @@ function pi(overrides: Partial<DoctorPiState> = {}): DoctorPiState {
 
 
 
-function fixture(): { root: string; cwd: string; agentDir: string; settingsPath: string } {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-extensible-workflows-doctor-")));
-  const cwd = join(root, "project");
-  const agentDir = join(root, "agent");
-  mkdirSync(join(cwd, ".pi", "pi-extensible-workflows", "roles"), { recursive: true });
-  mkdirSync(join(agentDir, "agents"), { recursive: true });
-  mkdirSync(join(agentDir, "pi-extensible-workflows", "roles"), { recursive: true });
-  writeFileSync(join(agentDir, "auth.json"), JSON.stringify({ openai: { type: "api_key", key: "test" } }));
-  return { root, cwd, agentDir, settingsPath: join(root, "missing-settings.json") };
-}
-
-async function withHome<T>(home: string, action: () => Promise<T>): Promise<T> {
-  const previous = process.env.HOME;
-  process.env.HOME = home;
-  try { return await action(); }
-  finally { if (previous === undefined) delete process.env.HOME; else process.env.HOME = previous; }
-}
 async function withHomeAndCwd<T>(home: string, cwd: string, action: () => Promise<T>): Promise<T> {
   const previousHome = process.env.HOME;
   const previousCwd = process.cwd();
@@ -59,14 +43,6 @@ async function withHomeAndCwd<T>(home: string, cwd: string, action: () => Promis
   finally { process.chdir(previousCwd); if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome; }
 }
 
-function runIsolatedCli(paths: { root: string; cwd: string; agentDir: string }, functionDefinition: string, args: readonly string[], abort = false): { status: number | null; stdout: string; stderr: string } {
-  const script = join(paths.root, "isolated-cli.mjs");
-  const indexUrl = pathToFileURL(join(process.cwd(), "../core", "dist", "src", "index.js")).href;
-  const cliUrl = pathToFileURL(join(process.cwd(), "dist", "src", "cli.js")).href;
-  writeFileSync(script, [`import { registerWorkflowExtension } from ${JSON.stringify(indexUrl)};`, `import { runCli } from ${JSON.stringify(cliUrl)};`, `registerWorkflowExtension({ version: "1.0.0", headline: "Isolated CLI", functions: { ${functionDefinition} } });`, "const controller = new AbortController();", abort ? "setImmediate(() => controller.abort());" : "", `const exit = await runCli(${JSON.stringify(args)}, { cwd: ${JSON.stringify(paths.cwd)}, agentDir: ${JSON.stringify(paths.agentDir)}, signal: controller.signal, stderr: (text) => process.stderr.write(text) });`, "process.exitCode = exit;"].join("\n"));
-  const result = spawnSync(process.execPath, [script], { cwd: process.cwd(), encoding: "utf8", timeout: 10_000, env: { ...process.env, HOME: paths.root, PI_CODING_AGENT_DIR: paths.agentDir, PI_OFFLINE: "1" } });
-  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
-}
 void test("doctor reports malformed settings and Pi discovery rejection diagnostics", async () => {
   const paths = fixture();
   writeFileSync(paths.settingsPath, "{\n");
@@ -553,45 +529,6 @@ void test("CLI TTY progress repaints and respects terminal width", async () => {
   assert.ok(stderr.includes("\u001b[1A"));
   assert.match(stderr, /…/);
 });
-function emulateTerminal(output: string, rows: number): { history: string[]; screen: string[] } {
-  const history: string[] = [];
-  const screen = Array.from({ length: rows }, () => "");
-  let row = 0;
-  let column = 0;
-  const scroll = () => { history.push(screen.shift() ?? ""); screen.push(""); row = rows - 1; };
-  const eraseDisplay = () => { screen[row] = screen[row]?.slice(0, column) ?? ""; for (let index = row + 1; index < rows; index += 1) screen[index] = ""; };
-  const csi = new RegExp(`${String.fromCharCode(27)}\\[([0-9;?]*)([A-Za-z])`, "y");
-  for (let index = 0; index < output.length;) {
-    csi.lastIndex = index;
-    const control = csi.exec(output);
-    if (control) {
-      const parameters = control[1] ?? "";
-      const command = control[2] ?? "";
-      const amount = Number(parameters.replace("?", "").split(";")[0] || 1);
-      if (command === "A") row = Math.max(0, row - amount);
-      else if (command === "B") row = Math.min(rows - 1, row + amount);
-      else if (command === "J" && parameters === "0") eraseDisplay();
-      else if (command === "K" && parameters === "2") { screen[row] = ""; column = 0; }
-      index = csi.lastIndex;
-    } else if (output[index] === "\r") {
-      column = 0;
-      index += 1;
-    } else if (output[index] === "\n") {
-      column = 0;
-      if (row === rows - 1) scroll(); else row += 1;
-      index += 1;
-    } else if (output[index] === "\x1b") {
-      index += 1;
-    } else {
-      const character = output[index] ?? "";
-      screen[row] = `${screen[row]?.slice(0, column) ?? ""}${character}${screen[row]?.slice(column + 1) ?? ""}`;
-      column += 1;
-      index += character.length;
-    }
-  }
-  return { history, screen };
-}
-
 void test("CLI TTY progress keeps an oversized block out of scrollback", () => {
   const makeRun = (phaseCount: number, logCount: number, durationMs: number, shell: boolean): PersistedRun => ({
     id: "tall-progress",

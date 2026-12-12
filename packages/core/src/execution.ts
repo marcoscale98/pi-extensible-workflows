@@ -86,6 +86,8 @@ const { AsyncLocalStorage } = require("node:async_hooks");
 const vm = require("node:vm");
 const LIMIT = parseInt(process.argv[2], 10);
 const config = JSON.parse(require("node:fs").readFileSync(process.argv[3], "utf8"));
+// The session owner handles terminal SIGINT and decides when to cancel the worker.
+process.on("SIGINT", () => {});
 for (const key of ["getBuiltinModule","binding","_linkedBinding","dlopen","kill","abort","exit","reallyExit","_kill","umask","chdir","setuid","setgid","seteuid","setegid","setgroups","initgroups"]) {
   if (key in process) process[key] = undefined;
 }
@@ -531,7 +533,7 @@ export function executeShellCommand(command: string, options: ShellOptions, sign
 }
 /** The wire shape of a host-side failure: the code, the message, and the authored flag that tells the worker whether the text is safe to surface verbatim. */
 function workerErrorShape(typed: WorkflowError): WorkerErrorShape {
-  return { code: typed.code, message: typed.message, ...(isWorkflowAuthored(typed) ? { authored: true } : {}) };
+  return { code: typed.code, message: typed.message, ...(isWorkflowAuthored(typed) ? { authored: true } : {}), ...("failedAt" in typed && typeof typed.failedAt === "string" ? { failedAt: typed.failedAt } : {}) };
 }
 function workflowErrorFromWorker(error: WorkerErrorShape): WorkflowError {
   const code = isWorkflowErrorCode(error.code) ? error.code : "INTERNAL_ERROR";
@@ -680,8 +682,9 @@ export function runWorkflow(script: string, args: JsonValue = null, bridge: Work
           value = branded({ name, ok: true, value: result ?? null });
         } catch (error) {
           const typed = asWorkflowError(error);
-          if (!OUTCOME_ERRORS.has(typed.code)) throw typed;
-          value = branded({ name, ok: false, failedAt: name, error: workerErrorShape(typed) });
+          const failedAt = expectedPath;
+          if (!OUTCOME_ERRORS.has(typed.code)) throw Object.assign(typed, { failedAt });
+          value = branded({ name, ok: false, failedAt, error: workerErrorShape(typed) });
         }
       } else if (method === "tool") {
         if (typeof values[0] !== "string" || !object(values[1])) fail("INTERNAL_ERROR", "tool requires an identifier and object arguments");
@@ -709,10 +712,10 @@ export function runWorkflow(script: string, args: JsonValue = null, bridge: Work
         value = stored as unknown as JsonValue;
       } else fail("INTERNAL_ERROR", `Unknown worker RPC method: ${method}`);
       encoded(value);
-      child.send(encodedRpcResult(id, value));
+      if (!settled) child.send(encodedRpcResult(id, value));
     } catch (error) {
       const typed = asWorkflowError(error);
-      child.send(encoded({ type: "rpcResult", id, ok: false, error: workerErrorShape(typed) }));
+      if (!settled) child.send(encoded({ type: "rpcResult", id, ok: false, error: workerErrorShape(typed) }));
     }
   }
   function cancel() {

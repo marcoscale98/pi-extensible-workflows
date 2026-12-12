@@ -193,6 +193,7 @@ export interface RunRecord {
   sessionId: string;
   state: RunState;
   agentSessions: readonly WorkflowAgentSessionReference[];
+  interruptionReason?: "pause";
   parentRunId?: string;
   retry?: WorkflowRetryProvenance;
   phase?: string;
